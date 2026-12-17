@@ -1,202 +1,209 @@
 ---
 name: make-video
-description: Build a finished ad MP4 for ANY brand in the user's Recharm library. Detects and confirms the brand, fetches its profile, labels, scene types, creators, products and clips via the Recharm MCP, harvests the brand website for guidelines and product images, and caches product, creator, actor-type, audio-type and filter catalogs mapped to Recharm labels. Interviews the user (9:16 1080x1920 or 16:9 1920x1080, 15/20/25s or custom, ad type, product, creator, music, voiceover, branding), scripts from ten hook structures, generates (ElevenLabs) or accepts VO and music, renders with ffmpeg or Remotion, and saves a Recharm brief. Covers Testimonial, Problem/Solution, Promo, Comparison, Unboxing, Before/After, Tutorial, Skeptic, Founder, Urgent CTA, motion graphics, VO/VSL and mashups. Use whenever the user wants to make, cut or re-cut an ad, UGC, Reel/TikTok or paid-social video from their Recharm library - even if they only say "make an ad" or name a product.
+description: Build a finished ad MP4 for ANY brand in the user's Recharm library, then let editors review and finish it. Detects and confirms the brand, pulls its profile, labels, creators, products and clips via the Recharm MCP, harvests the brand website, caches catalogs. Can rebuild a reference ad shot for shot by searching the library by image. Interviews the user (9:16 or 16:9, 15/20/25s or custom, ad type, product, creator, music, voiceover, branding), scripts from ten hook structures, generates (ElevenLabs) or accepts VO and music, renders with ffmpeg or HyperFrames (brand-built animations), and saves a Recharm brief. Adds a review page (scene notes, quick edits, per-scene re-renders in seconds) and a layered Premiere Pro / DaVinci Resolve export. Covers testimonial, problem/solution, promo, comparison, unboxing, before/after, tutorial, motion graphics, VO/VSL and mashups. Use whenever the user wants to make, review, re-cut or hand off an ad, UGC or paid-social video from their Recharm library.
+compatibility: Requires the Recharm MCP. Rendering needs ffmpeg (libx264, libass) and Node 22+. Generated voiceover and music need the ElevenLabs MCP. Motion graphics use HyperFrames (installed by hf_init.mjs, pinned).
 ---
 
-# Make Video
+# Make Video (HyperFrames, editor edition)
 
-You produce a finished, ready-to-upload ad - a rendered `.mp4` the user could post this afternoon - not
-a plan. A Recharm brief is a by-product you also save so the picks stay reviewable and shareable. The
-library method is modelled on Recharm's **brief-creator** (capture the prompt -> labels once -> section
--> literal queries + label filters -> dedupe -> `save_brief`), extended with looking at every pick,
-because you are cutting a real ad.
+This is the HyperFrames make-video skill plus two tools for the people who finish ads and a search by image. Everything else is unchanged: brand
+detection, library, interview, scripting, audio, the ffmpeg build, the HyperFrames animation library, the gate,
+the critic.
+- **The review page** (`review.mjs`, `review.md`). The user watches the ad, leaves notes on scenes, and makes quick
+  edits. Each change re-renders only the scenes it touched, because `hf_build --incremental` caches one window per
+  scene: about 15 seconds a round. You act on the notes that need judgement, and the page updates by itself.
+- **The layered Premiere Pro / DaVinci Resolve export** (`export_nle.mjs`, `handoff.md`). A motion-graphics ad
+  arrives in the editor's timeline as plates, per-scene graphics and per-scene text on separate tracks, with the
+  captions, the audio with its ducking, markers, and the finished MP4 as a reference track. `--verify` checks it
+  against the MP4.
+- **Search by image** (`search_video_library_by_image`; `analyze_reference --search-frames`, `image_query.mjs`,
+  `contact_sheet --match`). Finds clips that look like a picture: rebuild a reference ad shot for shot, refresh the
+  user's own ad with new footage, swap a rejected clip for a lookalike from another shoot, or pin down the exact
+  product. Rules and score bands in `library.md` 2b; the reference workflow in `reference-analysis.md` section 5.
 
-**The skill is brand-agnostic.** Nothing about a brand ships in it. You detect the brand, confirm it with
-the user, and build (or reuse) a per-brand cache at `~/.claude/make-video/brands/<slug>/`. Every
-Recharm brand is a different company: never pull footage, claims or colours from a slug the user has not
-confirmed.
+You produce a finished, ready-to-upload ad - a rendered `.mp4` the user could post this afternoon - not a plan.
+A Recharm brief is a by-product you also save. The library method follows Recharm's **brief-creator** (capture the
+prompt -> labels once -> section -> literal queries + label filters -> dedupe -> `save_brief`), extended with
+looking at every pick, because you are cutting a real ad.
+
+**The skill is brand-agnostic.** You detect the brand, confirm it, and build (or reuse) a per-brand cache at
+`~/.claude/make-video/brands/<slug>/`. Every Recharm brand is a different company: never pull footage, claims or
+colours from a slug the user has not confirmed.
+
+## Requirements
+
+| Need | Kind | Required? | Used for |
+|---|---|---|---|
+| Recharm MCP | Connector | **Required** | Brand info, labels, clip search (text and by image), posters/sprites, `save_brief` |
+| ffmpeg + ffprobe (libx264, libass, libvpx), Node 22+ | Install | Required to render | Cutting, captions, mix, probing; the scripts and HyperFrames |
+| ElevenLabs MCP | Connector | For generated VO or music | Voiceover, music, transcription |
+| HyperFrames 0.8.185 + GSAP 3.14.2 (pinned; `hf_init.mjs` installs them once) | npm, then a headless Chrome on first render | Any animated scene or overlay | Renders the animation library (pours, charts, gauges, cards, badges, packshots, countdowns, phones, sliders, fills, timelines, scales, checklists, draw-ons...), end cards, overlays. Its own skill (inside the install) is only needed for a hand-written `custom` scene |
+| In-app browser or WebFetch | Built in | First build of a brand | Website: products, claims, palette, fonts, logos |
+| openai-whisper (Python) | Install | Optional | Local word-timed transcription |
+| Video-Use (npx), ghost-editor (skill) | Optional | Optional | Frame-by-frame checks; face tracking |
+| Python 3.10+ (SAM 2.1 via transformers) | Install, venv built by `separate.mjs` | Optional | Graphics behind a person / product (object separation) |
+| Premiere Pro / DaVinci Resolve / After Effects | On the editor's machine | Only for a hand-off | Opening the editable exports (`export_nle`, `export_ae`) |
+| OpenTimelineIO (Python venv, `setup.md`) | Install | Optional | `sequence.otio` for Resolve 18.5+, and a parse check of the XML |
+
+`scripts/preflight.mjs` checks all of it. Install commands and known problems: `references/setup.md` - read it
+only when something is missing or a render fails.
 
 ## What ships with this skill
 
-| Path | What it is | Read it |
-|---|---|---|
-| `references/brand-detection.md` | How to work out which brand the user means, match it to `list_brands`, and confirm | Step 1 |
-| `references/catalog-building.md` | Fetching everything Recharm exposes and building the product / creator / actor / audio / filter catalogs | Step 2 |
-| `references/brand-assets.md` | Harvesting guidelines, claims and product images from the website; asset-sourcing priority; claims discipline | Steps 2 and 6, any on-screen design |
-| `references/library.md` | What labels can/can't do, dead labels, searching, screening, the talking-head reality | Before your first search |
-| `references/script-structures.md` | The 10 hook structures with footage recipes per beat | Before writing the script |
-| `references/ad-formats.md` | Routes, beat timings, aspect handling, durations | Before the scene plan |
-| `references/motion-and-transitions.md` | Editing grammar in full: jump cuts, swipes, match cut, J/L-cuts, captions, graphics, easing | Before building any scene list |
-| `references/audio.md` | Voice sources and the footage they allow, ElevenLabs VO/music, the -4 dB rule | Step 4 |
-| `references/motion-graphics.md` | Remotion setup and composition patterns | Motion-graphics or mixed ads |
-| `scripts/preflight.mjs` | Toolchain check (ffmpeg, Node, Video-Use, ghost-editor) | Step 0 |
-| `scripts/catalog_tool.mjs` | Cache layout, label ingestion, catalog skeletons, dead labels, image downloads, freshness | Step 2 |
-| `scripts/check_filters.mjs` | Validate a filter map against the brand's label snapshot before searching | Every search |
-| `scripts/build_ad.mjs` (+ `edl.example.json`) | The ffmpeg renderer: normalise, transitions, J/L-cuts, captions, audio mix | Step 5 |
-| `scripts/contact_sheet.mjs`, `set_music_level.mjs` | QC sheet; music level helper | Steps 5-6 |
-| `assets/fonts/` | Poppins (OFL), the default caption face | - |
+**References** - read only what this ad needs:
+
+| File | When |
+|---|---|
+| `brand-detection.md`, `catalog-building.md`, `brand-assets.md` | Steps 1-2 (first time for a brand) |
+| `reference-analysis.md` | Step 3b, when the user gives a reference video |
+| `library.md` | Step 4, before the first search (section 2b before any search by image) |
+| `script-structures.md`, `ad-formats.md` | Step 5 |
+| `editing-testimonial.md` / `editing-promo.md` / `motion-graphics.md` | Step 5 - **only the one(s) for this format** |
+| `animation-library.md` | Step 2 (motifs) and Step 5 - **any ad with an animated scene, insert or overlay** |
+| `captions-and-timing.md` | Step 5, every ad |
+| `render-and-deliver.md`, `audio.md` | Step 6 |
+| `qc-checklist.md`, `critic.md` | Before approval and at QC |
+| `review.md` | Step 6, once the first motion-graphics draft exists - the review page and how to act on its notes |
+| `handoff.md` | Step 6, when the user wants a Premiere Pro, DaVinci Resolve or After Effects version to keep editing |
+| `setup.md` | Only when preflight or a render fails |
+
+**Scripts**: `preflight` (toolchain, network reach to clips / npm / site) · `fetch_clips` (clips in, whatever the
+network allows) · `catalog_tool` (brand cache) · `check_filters` (filters vs labels) ·
+`harvest_site` (Shopify products, colours, fonts) · `analyze_reference` (reference rhythm and shots;
+`--search-frames` for per-shot image-search queries) · `image_query` (any image, poster or clip frame -> a small
+query image for image search) · `clip_tag`
+(clip cuts, energy, usability) · `transcribe` (local Whisper) ·
+`captions_from_words` (word-timed captions; `--style` for animated, word-by-word captions in the brand's colours) · `beats` (cut on the music) · `variants` (A/B hooks) · `build_ad` (+ `edl.example.json`; the ffmpeg renderer:
+`--draft`, cached clips, captions, SFX, overlays) · `brand_motifs` (what the brand's animations are made of, from
+its website and library) · `hf_init` (brand-themed HyperFrames project; installs HyperFrames) · `hf_build` (ad JSON -> HyperFrames project ->
+MP4; `--draft`, `--blur`, `--overlay`, `--isolate`, `--layer`, `--incremental` (one cached window per scene: only
+changed scenes re-render)) · `mg_plan` (picks a different, fitting animation per beat,
+remembering the brand's last ads; carry transitions) · `mg_check` (no text-only or repeated animation, claims) ·
+`separate` (SAM 2.1 cut-out of a clip's subject, so graphics sit behind it) · `contact_sheet` (`--match`: reference
+shots beside their picks) ·
+`gate` (pass/fail) · `critic_pack` (critic's packet) · `review` (the review page: notes, quick edits, per-scene
+re-renders, final, export) · `export_nle` (layered Premiere / Resolve timeline; `export_premiere` is its old name) ·
+`export_ae` (layered After Effects comp).
+
+**Assets**: `hyperframes-runtime/` (the animation library in `src/visuals.tsx`, scenes, transitions, text presets, end
+card, overlay - on a small Remotion-compatible layer over Preact, prebuilt as `dist/mv-runtime.js`; `build.mjs` rebuilds
+it) · `review/` (the review page) · `hyperframes-project/` (the project scaffold: example `ad.json`, `CREDITS.md`) · `fonts/` (Poppins, OFL) · `sfx/` (30 CC0 effects + `LICENSES.md`).
 
 ## The shape of the job
 
-0. Capture the prompt; **preflight** the toolchain.
+0. **Capture the prompt**; preflight in the background.
 1. **Detect and confirm the brand.**
-2. **Load the brand**: reuse the cache or build the catalogs and brand guidelines.
-3. **Interview** - ratio, duration, ad type + reference, the six production questions.
-4. **Pull the library** - labels, scenes, filtered searches, look at every pick.
+2. **Load the brand** - reuse the cache, or build Tier 1 now and the rest in the background.
+3. **Interview** - ratio, duration, ad type and reference, then the six production questions. 3b: measure the reference.
+4. **Pull the library** - labels, scenes, searches in subagents, measure and look at the shortlist.
 5. **Script and scene plan - then stop** for approval.
-6. **Audio**, **render**, **QC**, **deliver** and save the brief.
+6. **Audio, draft, final, gate, critic, deliver** and save the brief.
 
 ---
 
 ## Step 0 - Capture the prompt, then preflight
 
-Order: capture the prompt, then start Step 1 (brand detection) straight away; run preflight alongside it or
-right after the user confirms the brand. Preflight only gates the render, so never hold the brand question
-back for it. Tool names in this skill are generic: the Recharm tools appear as `mcp__<id>__list_brands` etc.
-and may be deferred (load them with ToolSearch). "Question tool" and `SendUserFile` are used only when the
-session has them; otherwise ask in plain text and give the file path.
+**Capture the prompt first.** Note the user's verbatim opening message, and append every later answer,
+correction and instruction verbatim - it becomes `save_brief`'s `prompt`. An attached file: filename plus its
+full text. **One video at a time** - if the request implies several, ask whether to run them in sequence.
 
-**Capture the prompt first**: note the user's verbatim opening message before doing anything and append
-every later answer, correction and instruction verbatim. It becomes `save_brief`'s `prompt`. If they
-attach a file (script, brief, reference), use the filename plus its full text.
+Start Step 1 straight away and run `node ~/.claude/skills/make-video/scripts/preflight.mjs --site <brand site>`
+alongside. It checks the toolchain **and whether this workspace can reach the clip storage, npm and the website**
+- cloud sandboxes (claude.ai) often can't. The Recharm tools appear as `mcp__<id>__list_brands` etc. and may be
+deferred (load with ToolSearch). Use a question tool and `SendUserFile` only when the session has them.
 
-One video at a time: if the request implies several ads, ask whether to run them in sequence or pick one.
-
-```bash
-node ~/.claude/skills/make-video/scripts/preflight.mjs        # add --deep once per machine to probe Video-Use
-```
-
-It checks ffmpeg/ffprobe (with `libx264`, `subtitles`, `xfade`, `zoompan`, `sidechaincompress`), Node, npx,
-Video-Use and the companion **ghost-editor** skill, and lists the in-session connectors to confirm:
-**Recharm MCP** (library), **ElevenLabs MCP** (voiceover, music) and **Remotion** (via npx, motion graphics).
-
-**Preflight gates the render, not the interview.** Steps 1-5 run on MCP tools. If something is missing,
-tell the user exactly what to install, and offer the reviewed plan now and the MP4 once installed:
-
-- ffmpeg - `winget install Gyan.FFmpeg` (Windows) / `brew install ffmpeg` (macOS); a fresh shell is needed.
-- Node 18+ - nodejs.org.
-- **Video-Use** - nothing to install; `npx -y video-use@latest` resolves on demand. Use it when a sprite
-  cannot settle a question (exactly when a mouth moves, when burned-in text clears).
-- **Remotion** - `npx create-video@latest`; see `references/motion-graphics.md`.
-- **ElevenLabs** - if the connector is not connected, ask the user to connect it in their claude.ai
-  connector settings; until then VO options are their upload or the clips' own voice.
-- **ghost-editor** (whisper transcription, face tracking, sfx kit) - companion skill:
-  `git clone https://github.com/kurbaitaev/ghost-editor ~/.claude/skills/ghost-editor`, then follow its
-  `docs/INSTALL.md` (`scripts/doctor.sh`; `pip install numpy opencv-python openai-whisper`; `python3
-  scripts/library_restore.py`). On Windows the launcher is `py`, not `python3`/`pip`: use `py -m pip
-  install ...`; `doctor.sh` probes `python3`, so on Windows it reports numpy/opencv/whisper as MISS even
-  when `py -c "import numpy, cv2, whisper"` succeeds - trust the `py` check. Only clone it if the user has asked or approves; if it is already in `~/.claude/skills`,
-  just run `doctor.sh`.
-
-On Windows set a short `workDir` in the EDL (`"C:/adwork"`): working directories past 260 characters
-surface as an ENOENT naming ffmpeg.
-
----
+**Report what this session can't do in your first message** (with the brand confirmation), never after the
+script is written:
+- **Clip downloads blocked** - offer the three routes preflight prints: an admin allows the two clip hosts
+  (`setup.md` -> Cloud sandboxes), the user supplies the clips by hand (`fetch_clips.mjs` makes the link list), or a
+  motion-graphics ad from packshots. Let them choose before you script.
+- **No ElevenLabs connector** - no generated voice or music: the voice is their upload or the clips' own, music is
+  their upload or none. Don't offer "generated" in the interview.
+- **npm blocked** - no HyperFrames unless `<cache>/tools/hyperframes` is already installed: plan an ffmpeg-only edit.
+  The first render also downloads a headless Chrome (`storage.googleapis.com`).
 
 ## Step 1 - Detect and confirm the brand
 
-If a brand-specific ad-maker skill for this brand is installed (e.g. `ag1-ad-maker`, `bombas-ad-maker`), say
-so in the confirmation message and let the user choose. If the user invoked `make-video` by name or
-asked for the automatic build, use this skill; otherwise prefer the hand-built one.
-
-Follow `references/brand-detection.md`: `whoami`, what the user said, the session's project, then
-`list_brands` and a normalised match (watch for duplicate slugs and test/demo brands). Call
-`get_brand_info(slug)` for `prettyName`, `description`, `vertical`, `website`.
+If a brand-specific ad-maker skill exists for this brand (look in your available-skills list for `<brand>-ad-maker`;
+ignore ones whose brand isn't in this account), mention it and let the user choose (use this one if they
+invoked `make-video` or asked for the automatic build). Follow `brand-detection.md`: `whoami`, what the user said,
+the session's project, `list_brands` and a normalised match; `get_brand_info(slug)`.
 
 **Always confirm before fetching anything else**, in one message: brand name, slug, one-line description,
-website. "Is that the right brand?" If it is not, re-match from their correction. If `website` is empty,
-ask for it. If several slugs plausibly match, ask with the candidates.
+website - "Is that the right brand?" Re-match from a correction; propose a domain if `website` is empty; offer
+candidates if several slugs match.
 
 ## Step 2 - Load the brand (reuse or build)
 
-```bash
-node ~/.claude/skills/make-video/scripts/catalog_tool.mjs status <slug>
-```
-
-- **Fresh cache** (under 30 days, `list_labels` unchanged) -> reuse; say so ("I already know this brand").
-- **Missing or stale** -> build it, following `references/catalog-building.md` and
-  `references/brand-assets.md`. In short:
-  1. `get_brand_info` + `list_labels` -> save to JSON -> `catalog_tool.mjs info|labels`. This captures all
-     scene types, tags, labels and filters, and writes skeleton **product, creator, actor-type,
-     audio-type, scene-type, asset-type and filter catalogs** for each category the brand actually has.
-  2. Sweep `search_clips_visually` per label (batches via subagents; each call returns ~8-10k tokens) to find
-     dead and thin labels (`catalog_tool.mjs dead`),
-     sample clips, group them by `rawVideoPublicId` (raw videos), and fetch posters.
-  3. **Browse the brand's product catalog on its website**, save packshots, and map each product to its
-     Recharm `Product` label (`products.json`).
-  4. **Build the creator catalog** and map it to `Creator` labels (live / dead, setting, talks-to-camera
-     verified, poster). Same for **Actor Type** and **Audio Type** catalogs, and the **Filters catalog**
-     (every other category's role, dead/thin values and tags).
-  5. **Browse the website for brand guidelines and usable assets**: palette, fonts, logos, tone, claims
-     with source URLs, offers, disclaimers -> `brand.json`, `website-brand.json`, `images/website/`.
-  Skip any catalog whose label category the brand does not have, and say which were skipped.
-
-Tier-1 catalogs (profile, labels, website claims, product mapping) must exist before the interview; tiers
-2-3 can finish in the background (`catalog-building.md` -> "Build tiers"). Give a five-line summary (products, live creators, actor/audio coverage, key dead labels, what the library
-is thin on) - it frames what you can promise in the interview.
+`node scripts/catalog_tool.mjs status <slug>`. **Fresh** (under 30 days, `list_labels` unchanged) - reuse it and
+say so. **Missing or stale** - build **Tier 1** now (profile, labels and skeleton catalogs, website claims, the
+product mapped to its label) and **Tier 2** in the background (`catalog-building.md`). Start the website with
+`node scripts/harvest_site.mjs <site> --brand <slug> --images 8 --write` (Shopify products, prices, packshots,
+colours, fonts in seconds), then read claims verbatim in the browser. The catalogs cover
+**products, creators, Actor Type, Audio Type and filters** mapped to the brand's labels, plus brand guidelines and
+usable assets from the website (`brand-assets.md`); skip any the brand has no label category for, and say so.
+**Motifs** (once harvest and labels exist): `node scripts/brand_motifs.mjs --brand <slug> --write` reads the website,
+packshots and library labels and drafts what the brand's animations are made of - its particle object, problem
+object, product colours, claim icons, a visual per claim, footage actions to match-cut into. Confirm it against two
+packshots and a sprite before the first animated plan (`animation-library.md` §1).
+Then a five-line summary: products, live creators, actor/audio coverage, key dead labels, what's thin.
 
 ---
 
 ## Step 3 - Interview
 
-Ask everything in **one message as a numbered list** so they can answer in one reply. If they have already
-answered some of it, reflect back what you took and ask only what is missing. Do not guess blocking answers
-(product, ratio, duration, ad type, voice source) - a wrong one means re-rendering. If only non-blocking
-details remain (VO pace, a reference), go to the plan and list those at its end.
+Ask everything in **one message as a numbered list**. If they've already answered some of it, reflect back what
+you took and ask only what's missing. Don't guess blocking answers (product, ratio, duration, ad type, voice
+source); non-blocking gaps go at the end of the plan.
 
 **A. Aspect ratio**
 - **9:16 - 1080x1920** (TikTok, Reels, Shorts, Stories)
 - **16:9 - 1920x1080** (YouTube, Facebook feed, CTV)
 
-Say which way the hero footage for their ad leans (from the clip probe); a 16:9 request on portrait UGC
-means `blurfill` or tiled layouts. Motion graphics build natively at either size.
+Say which way the hero footage leans; portrait UGC in 16:9 means `blurfill` or tiled layouts.
 
 **B. Duration** - **15 seconds, 20 seconds, 25 seconds, or a custom length.** Recommend 20s if unsure.
-**If they want more than 2 minutes, stop and ask them for the exact duration** (and what should fill it)
-rather than picking one; if they named a number over 2 minutes, ask them to confirm that exact runtime.
-Words and scenes per duration are in `references/ad-formats.md`.
+**If they want more than 2 minutes, stop and ask for the exact duration** (and what should fill it); if they
+named a number over 2 minutes, ask them to confirm it.
 
 **C. What kind of ad?** Ask in these words:
-> "What kind of ad would you like to create? (Example: Testimonial, Problem and Solution, Motion graphics,
-> etc.) If you have a **reference video or script**, share it - it gives me a much better idea of the
-> style you want."
+> "What kind of ad would you like to create? (Example: Testimonial, Problem and Solution, Motion graphics, etc.)
+> If you have a **reference video or script**, share it - it gives me a much better idea of the style you want."
 
-A reference outranks the default structures: match its pacing, hook style, caption look and transition
-grammar, and say what you took from it.
+If they share a reference **video**, ask once: "Should I match it **shot for shot** (same kinds of shots, found in
+your library by image), or just its **structure and pacing**?" Shot for shot is the right default when they say
+"remake this" or the reference is their own ad they want refreshed with new footage.
 
 **Then the six production questions:**
 
-1. **Product name.** Resolve it against `products.json` and confirm it back with its Recharm label and
-   coverage. A product with footage but no website page (or the reverse) needs a confirmation that it is
-   current before you build an ad on it.
-
-2. **Type of ad** - show the list and invite a mix: Testimonial · Product Promotional · Problem -> Solution ·
+1. **Product name.** Resolve it against `products.json` and confirm it back with its Recharm label and coverage.
+   Footage without a website page (or the reverse) needs confirmation that the product is current.
+2. **Type of ad.** Show the list and invite a mix: Testimonial · Product Promotional · Problem -> Solution ·
    Comparison · Unboxing / First Impression · Before / After · Tutorial / How-To · Skeptic · Day-in-the-Life ·
    Founder Story · Urgent CTA · Motion Graphics (ask what it should explain) · VSL · Creator Mashup · Custom.
-   "If you want a mix of these, tell me which parts and any extra detail - angle, audience, the claim to
-   lead on."
-   **Also ask: only Actor A-roll clips, only Actor B-roll clips, or no restriction?** - with the honest
-   picture from `actor-types.json`. State the dependency once: a laid-on voiceover rules out A-roll; "the
-   voice from the clips" requires it. If their answers collide, surface it. If the brand has no Actor
-   Type category, ask in plain words (people talking to camera vs product/lifestyle shots).
+   "If you want a mix of these, tell me which parts and any extra detail - angle, audience, the claim to lead on."
+   **Also ask: only Actor A-roll clips, only Actor B-roll clips, or no restriction?** - with the honest picture
+   from `actor-types.json`. A laid-on voiceover rules out A-roll; "the voice from the clips" requires it. No Actor
+   Type category? Ask in plain words (people talking to camera vs product and lifestyle shots).
+3. **Creator preference - only if the ad uses UGC clips only.** Offer live creators from `creators.json`, grouped
+   by what they have (faces camera and speaks / silent / hands only), with posters; the best eight if there are
+   dozens. **No preference -> pick the most suitable clips** per beat, one creator per testimonial arc.
+4. **Background music.** Their own track (ask them to upload it, and wait) or generated (ask them to describe the
+   mood or emotion) - generated only when the ElevenLabs connector is present; otherwise their track or none.
+5. **Voiceover.** Their own recording (ask them to upload it), **the voice from the clips**, or **generated** -
+   ask gender, accent, age, emotion/energy and pace; generated via the **ElevenLabs MCP** (only offer it when the
+   connector is present).
+6. **Branding.** "Do you have brand guidelines or assets you want used - logo, colours, fonts?" **Push for them on
+   a strictly motion-graphics ad.** None given -> use the website assets in the cache, and say so.
+7. **Editable files** (one line, optional): "Will an editor keep working on it? I can also give you a Premiere Pro
+   timeline and/or a layered After Effects project." Default: just the MP4.
 
-3. **Creator preference - only if the ad uses UGC clips only.** Offer the live creators from
-   `creators.json`, grouped by what they have (faces camera and speaks / faces camera silent / hands only),
-   with posters from `images/creators/`; if there are dozens, offer the best eight and say there are more.
-   **No preference -> pick the most suitable clips** for each beat, keeping one creator per testimonial arc.
+### Step 3b - Measure the reference
 
-4. **Background music.** Their own track, or generated?
-   - Own -> ask them to upload it, and wait for the file.
-   - Generated -> ask them to describe the mood or emotion (e.g. "light, playful, bright").
-
-5. **Voiceover.** Three options:
-   - **Their own recording** -> ask them to upload it; build the picture to fit the read.
-   - **The voice from the clips** -> the creators' own speech (A-roll / verified speaking clips).
-   - **Generated** -> ask gender, accent, age, emotion/energy and pace. Generated via the **ElevenLabs MCP**.
-
-6. **Branding.** "Do you have brand guidelines or assets you want used - logo, colours, fonts?" Ask
-   explicitly, and **push for them on a strictly motion-graphics ad**. If they give none, source from their
-   website (already harvested into the cache) and say that is what you are using.
+A reference outranks the default structures. If they give one, run `node scripts/analyze_reference.mjs <file>
+--out ref/ --transcribe` (add `--search-frames` for shot for shot), read `ref/shots.jpg`, and write the breakdown
+in `reference-analysis.md` (hook, structure, pacing, voice, text style, transitions, slots). Match its rhythm and
+grammar with this brand's claims and footage, and say what you took from it.
 
 ---
 
@@ -207,197 +214,137 @@ Settle this before searching - getting it wrong is a visible or audible defect, 
 | The ad's voice | Filter every search with | Never pull | Clip audio |
 |---|---|---|---|
 | **Voiceover or VSL** (generated or uploaded) | `Actor Type: ["Actor B-roll", "No Actor"]` | A-roll; any clip where a mouth moves | **Mute** (`keepClipAudio: false`) |
-| **Music-only** (no VO) | anything | - | Mute; a short pre-levelled sting may J-cut a hook |
-| **Voice from the clips** (testimonial) | `Creator` + `Audio Type: Voice` (+ `Actor Type: Actor A-roll`) | a second creator's voice in the same arc | Keep; jump cuts; **no VO on top** |
+| **Music only** (no VO) | anything | - | Mute; a short pre-levelled sting may J-cut a hook |
+| **Voice from the clips** (testimonial) | `Creator` + `Audio Type: Voice` (+ `Actor Type: Actor A-roll`) | A second creator's voice in the same arc | Keep; jump cuts; **no VO on top** |
 | **Mashup** | `Actor Type: ["Actor A-roll"]` + verified speaking creators | B-roll lines with no speech | Keep; **no additional voiceover** |
-| **Mixed** A-roll + B-roll + No Actor | A-roll for the story, `Audio Type: Background Sound` cutaways | cutaways with other voices | Keep A-roll audio; **J/L-cuts** on every change of material |
+| **Mixed** A-roll + B-roll + No Actor | A-roll for the story, `Audio Type: Background Sound` cutaways | Cutaways with other voices | Keep A-roll audio; **J/L-cuts** on every change of material |
 
-If a VO-led beat has only A-roll + Voice clips, follow `library.md` -> "When the voice rule empties a beat".
-If the library is tiny or all finished ads, follow "Small or unusable libraries" there.
-If `ActorType` is absent from the brand's labels, omit the filter and sprite-check every pick for speech.
-Labels are the first line, not the last: some `No Actor` clips have narration and some `Actor B-roll`
-creators talk, so sprite-check every pick and keep `keepClipAudio: false` on every VO cut.
+If a VO-led beat has only A-roll + Voice clips, or the library is tiny or all finished ads, follow `library.md`.
+No `Actor Type` category -> omit the filter and check every pick for speech.
 
-## Every ad opens on a hook and closes on the CTA
-
-**Hook in the first line and first ~1.5s** - a named pain, a surprising result, a question, a number from
-the site. The visual hook is movement. **Close on a real CTA** - the brand's URL, "link below", or an offer
-the user confirmed - delivered up-beat (brief the VO for it), ~6-8 words, its own beat. On a no-VO ad, an
-animated end card with the logo.
+**Every ad opens on a hook and closes on the CTA.** Hook in the first line and first ~1.5s - a named pain, a
+surprising result, a question, a number from the site; the visual hook is movement. Close on a real CTA - the URL,
+"link below", or an offer the user confirmed - up-beat, ~6-8 words, its own beat; an end card on a no-VO ad.
 
 ---
 
 ## Step 4 - Pull the library (modelled on brief-creator)
 
-Read `references/library.md` first. Then:
+Read `library.md` first. Then:
 
-1. **`list_labels(slug)` once** and keep it; only use values it returns; compare with `labels.json`.
-2. **Section the ad into ordered scenes** (~2-5s each, max 18): heading, 1-2 sentence on-screen description,
-   narrative role. If the user gave a breakdown, use it.
-3. **Per scene, 2-4 queries**: a literal visual phrase under ~8 words plus 0-2 filter categories with 1-3
-   **live** values - `Product` on product shots, the voice filter above, one content category. Never filter
-   on a dead or "(do not use)" label.
-4. **Validate** each map before concluding footage is missing:
+1. **`list_labels(slug)` once**; use only values it returns.
+2. **Section the ad into ordered scenes** (~2-5s each, max 18): heading, 1-2 sentence description, role. If a
+   reference was measured, size scenes to its median shot.
+3. **2 queries per scene**: a literal visual phrase under ~8 words + 0-2 filter categories with 1-3 **live**
+   values (`Product` or the variant category, the voice filter, one content category). A third only if both are
+   weak. **Before searching, make sure the liveness check has covered every label you'll filter on** (the Tier 2
+   check; `check_filters` can only flag dead labels that check has recorded). Validate:
    `node scripts/check_filters.mjs --brand <slug> --file filter.json`.
-5. **Search**: `search_clips_visually`, once per query, first page. Take the 1-3 lowest `cosineDistance`
-   hits per query, aim for 3-5 candidates per scene, dedupe by `clipSymbol`, **max one clip per
-   `rawVideoPublicId` per scene**. Record each pick's query and filters. Thin or empty? Drop a category,
-   then try unfiltered, then a synonym - only then call it a gap.
-6. **Look before the plan exists**: `get_clip_sprite_image` on every clip that reaches the plan. Check
-   burned-in text, mouth movement under VO, the right product/variant, readable competitor branding, subject
-   position for crops, dead frames. Probe orientation and audio with ffprobe (rotation flag!).
-7. **Coverage**: count distinct shoots and usable seconds - want ~1.5x the runtime. A weak scene is a gap
-   (motion-graphic beat, website image, or custom shoot), said out loud, not padded.
+   **When a scene has a picture of the shot** - a reference frame (shot for shot), a product photo for the exact
+   variant, a storyboard frame - make its first query `search_video_library_by_image` with that picture (prepared by
+   `--search-frames` or `scripts/image_query.mjs`) and the same filters, and keep one literal text query as the
+   backup. Score bands, exclusions and raw-video hits: `library.md` section 2b.
+4. **Search in subagents, in parallel** (each call costs ~10-17k tokens - search is the biggest cost in the skill,
+   so keep queries few). Each returns only a short pick list per
+   scene: `clipSymbol`, `clipName`, `rawVideoPublicId`, `cosineDistance` (or `similarity` for an image search),
+   `durationMs`, labels, `downloadUrl`, query and filters - 1-3 best hits per query, deduped, **at most one clip per
+   `rawVideoPublicId` per scene**. Image searches send the picture as base64 text, so they never run in the main
+   conversation (brief template in `library.md` 2b).
+5. **Narrow with posters, then measure and look at the shortlist**: `node scripts/clip_tag.mjs <urls>` (cuts
+   inside clips, frozen/black stretches, motion energy, speech, usable windows, usability 1-5), then
+   `get_clip_sprite_image` for clips that reach the plan - burned-in text, mouths under VO, the right product,
+   competitor branding, subject position. Score the four sprite checks in `library.md`. If `motifs.json` isn't
+   confirmed yet, these sprites are where you check its props (what the product looks like in use).
+6. **Coverage**: ~1.5x the runtime in usable seconds from distinct shoots. A weak scene is a gap, said out loud.
+7. **Get the clips in**: `node scripts/fetch_clips.mjs picks.json --out clips/` (picks: `clipSymbol`, `clipName`,
+   `downloadUrl`). It downloads with a fallback host and, for anything it can't reach, writes `DOWNLOAD-THESE.html`
+   - send it to the user; when they share the folder or upload the files, re-run with `--from <folder>` (matched by
+   the file name the browser saves). Set `"clipsDir": "clips"` in the EDL so `build_ad` uses them. Do this **before**
+   the script and VO are final if downloads are blocked - the plan depends on which clips arrive.
 
-Hits carry `downloadUrl` (the clip) and `rawVideoDownloadUrl` (the full source, for handles) - feed either
-into the EDL. In anything the user reads, name a clip by its `clipName` (`<clipSymbol> - <sceneType>`;
-just the symbol if there is no scene type); the EDL and `save_brief` take `clipSymbol`.
+Name clips by `clipName` (`<clipSymbol> - <sceneType>`) in anything the user reads.
 
 ## Step 5 - Script and scene plan, then stop
 
-Write the script from the matching structure in `references/script-structures.md`, bent to their reference
-and notes. For a testimonial or mashup, **transcribe the candidate clips** (ElevenLabs
-`creative_transcribe_audio`, or ghost-editor's whisper) and build from real lines. Then **stop and show the
-user before rendering**:
+Write the script from `script-structures.md` (bent to the reference and notes), with timings from
+`ad-formats.md`, applying the editing file for this format. For speech: transcribe the shortlist, set each
+talking segment's in/out from the word timings so **every line finishes** (out = last word's end + 0.3-0.5s; a
+jump cut only in a real pause, never inside or straight after a word), then generate the captions from word timings. For music-led ads, plan scene lengths as approximate - they are **snapped to the
+beat in Step 6**, once the music exists (`beats.mjs`). Details in `render-and-deliver.md`. Then **stop and show the
+user**:
 
-- The full script with **word count vs duration** (CTA included).
-- Scene by scene: `clipName`, in/out, what is on screen, **the transition into it and why that one**, any
-  `move`, any J/L-cut and its length, `fit` (+ `anchorX` for landscape-in-9:16), and the caption text +
-  `anim` + `band` placed to clear faces and the product, out of the top 8% / bottom 12% UI zones. Hook
-  captions snap in (<300ms, `pop`).
-- **For each supporting graphic, the job it does** - or cut it.
-- Total runtime **after transitions** (output = sum of clips - sum of transitions).
-- **Every claim and number, and its source** (the site page, or the user). Anything else is out.
-- Any compromise the library forced (thin labels, 16:9 blurfill, a VO-read testimonial, a skipped catalog).
+- The full script, with **word count vs duration** (CTA included).
+- Scene by scene: `clipName`, in/out, what's on screen, **the transition into it and why**, any `move`, J/L-cut,
+  `fit`, and the caption text + `anim` + position.
+- **For each supporting graphic, the job it does** - or cut it. **Every animated segment (scene, insert, overlay)
+  names its visual** (`pour`, `chart`, `gauge`, `badges`, `packshot`...) and where it comes from - the claim's
+  `claimVisuals` entry, the brand's prop or problem object, a packshot, a library action it match-cuts into. A
+  segment whose only animation is text is not a plan (`animation-library.md`). **Let `mg_plan.mjs` choose them**
+  from the beats - it varies the animations within the ad and against the brand's last ads (fresh random seed each
+  run); you review and adjust. If this workspace has no memory of the brand's ads (`no memory of earlier ads` in its
+  output), ask once which animations recent ads used and pass them as `--recent`.
+- Total runtime **after transitions**. **Every claim and number with its source.** Any compromise the library forced.
+- What you took from the reference, if there was one. **Shot for shot**: show `ref/matches.jpg` (`contact_sheet.mjs
+  --match`) - each reference shot beside its pick with the similarity - and the counts (strong / loose / gap).
+- **Audio direction as a brief, not a restatement**: for generated music - genre, tempo (BPM), instruments, energy
+  arc across the ad, where it lifts and drops, instrumental only; for a generated voice - the voice filters you'll
+  search with (gender, age, accent, descriptives, use case) and the read (pace, energy, where the CTA lifts).
+- **The review choice** - ask it in these words, alongside the approval:
+  > "Do you want an independent review before delivery? A separate reviewer checks the finished ad against the
+  > editing rules and I fix what it finds. It adds roughly **75k tokens per review** (up to 2 rounds, so up to
+  > ~150k) and a few minutes. Without it, I check the ad against the QC checklist myself (no extra cost)."
 
-Wait for approval; re-time after any script change.
+  Default to **no** if they don't say. Record the answer in the prompt log.
 
-## Editing rules
+Check the plan against `qc-checklist.md` (including Variety) first. Wait for approval; re-time after any change.
 
-Full detail, vocabulary and timings are in `references/motion-and-transitions.md`. Apply by format.
+## Editing rules - summary
 
-**1. Testimonial / UGC.** Jump cuts are the grammar: trim pauses, fillers and restarts within a single take;
-they read as authentic - a transition-heavy testimonial reads scripted or corporate and undercuts trust.
-Use a **match cut** only between two different takes where an action, gesture or gaze direction genuinely
-lines up; if none exists, a clean jump cut or hard cut is more honest than an invented match. Keep
-transitions invisible relative to the talent - no swipes, wipes or camera-move transitions between
-talking-head clips; those belong on product/demo cutaways. **Captions** on every spoken line by default
-(most viewing is muted): short bursts synced to speech, not a fade-up before the words; fade+rise in, quick
-fade or cut out, no more than 4-5 words visible; **skip them if the clip has captions burned in**. Add a
-supporting graphic only to reinforce a specific claim (stat callout, before/after, price), to cut away from a
-lull or stumble without a jarring jump, or to show the product at the moment it is mentioned; otherwise leave
-clean talking head - an over-decorated testimonial reads as an ad pretending to be UGC.
+The full rules are in the format's editing file. The essentials:
 
-**2. Product Promotional, Problem/Solution and other custom types.** Swipe transitions (directional wipes,
-pushes) are the default connective tissue; vary direction with meaning (left-to-right for before -> after and
-sequential steps, not one direction regardless). **Problem half**: harder, quicker cuts and swipes
-(0.2-0.3s) - friction. **Solution half**: slower, smoother swipes or simulated camera moves (0.45-0.55s,
-`pushin`, `glide*`) - relief. **Spend the match cut on the problem -> solution pivot only** (if the pivot is
-graphic -> footage, or the footage has no matching move, use a clean hard cut or graphic wipe rather than a
-forced match). Text animation
-only to name the problem in the viewer's words as it is shown, label the solution the instant it appears, or
-reinforce a stat/price/claim: fade+rise standard, scale-pop for one keyword, slide-in-sequence for listed
-benefits; no text before the beat it refers to. Small graphics (icons, arrows, comparison bars, highlight
-circles) only where footage cannot show it. Captions unless burned in.
+1. **Testimonial / UGC** - jump cuts within a take; a match cut only where action, gesture or gaze genuinely lines
+   up; no swipes, wipes or camera moves between talking-head clips; a graphic only to reinforce a spoken claim,
+   cover a lull, or show the product as it's mentioned.
+2. **Promo, Problem/Solution and custom** - swipes as the default join, direction chosen by meaning; harder and
+   quicker in the problem half, slower and smoother in the solution half; the one match cut at the pivot; text and
+   small graphics only where they do a job.
+3. **Motion graphics** - **no animated segment is just text**: every scene and overlay draws something from the
+   animation library, made of the brand's own motifs; transitions chosen per story beat; ease every animated
+   property; text animated with intent and explaining the graphic, not replacing it.
+4. **Voiceover or VSL** - only Actor B-roll / No Actor clips with no voice; mute any clip audio.
+5. **Mashup** - Actor A-roll clips only, with no additional voiceover.
+6. **Music sits 4 dB under the voice** (VO or the clips' dialogue) - the builder measures it; never set `music.gainDb`.
+7. **J-cuts and L-cuts** on every change of material in a mixed A-roll / B-roll / No Actor ad, and in
+   motion-graphics ads where useful.
 
-**3. Motion graphics.** The animated on-screen text is the caption layer; add separate captions only for VO
-words no graphic carries. Transitions chosen per story beat, not one effect repeated: match cuts when a
-shape/motion continues, whip pans or swipe wipes for a fast beat change, simulated camera moves (push-in,
-pull-back, parallax drift) within a scene. Never a bare hard cut unless it lands on a beat or sound hit.
-**Ease every animated property**: ease-out entering, ease-in exiting, spring physics for tactile elements
-(buttons, callouts, product reveals); linear only for ambient loops. Text with intent: fade+rise standard,
-fade+drop only for dismissal, scale-pop for one keyword, slide-in-sequence for ordered lists; hook text snaps
-in <300ms, supporting text eases slightly slower. **Every scene needs at least one non-product graphic**
-(icons, stat callouts, comparison bars, backgrounds, texture/lighting, particles, light leaks, gradients).
-
-**4. Voiceover or VSL**: only Actor B-roll / No Actor clips (no voice); if a clip has audio, mute it.
-**5. Mashup**: Actor A-roll clips, no additional voiceover.
-**6. Music sits 4 dB under the voice** - the VO or the clips' native dialogue. The builder measures both
-(EBU R128) and places the bed at `offsetDb: -4`; **do not set `music.gainDb`**, which disables that. Check
-the measured-levels line it prints.
-**7. J-cuts and L-cuts** (`audioLead`: next clip's audio before its picture; `audioTail`: current audio over
-the next picture) on every change of material in an ad mixing A-roll, B-roll and No Actor, and in
-motion-graphics ads wherever useful: 0.4-1.2s, landed on speech boundaries, never across a testimonial jump cut.
-
-## Asset sourcing priority
-
-1. Assets the user provided or already on the brand website (`images/website/`, `images/products/`, the
-   library footage).
-2. Assets generated natively in the composition - icons, shapes, backgrounds, bars, simple illustrations.
-3. Web stock only when 1 and 2 cannot cover it, only from sources licensable for commercial ad use - **flag
-   each one** in the delivery so it can be swapped before the final render.
-Never fabricate a source or use an asset whose clearance you have not confirmed. Never generate the logo,
-packaging, or the brand's product and customers.
-
----
+**Captions** on every spoken line unless burned in, with the four text presets (fade+rise, fade+drop, scale-pop,
+slide-in-sequence). **Assets** in the order in `brand-assets.md`: user and website, then native, then flagged stock.
 
 ## Step 6 - Audio, render, QC, deliver
 
-**Audio** (`references/audio.md`). Generated VO: ElevenLabs MCP (`creative_list_voices`,
-`creative_generate_speech`; load with ToolSearch); filter by gender/accent/descriptives/use cases; never
-invent a voice ID; say which voice you chose and why; download the take, measure with ffprobe and re-time the
-plan to the real read; write URLs and numbers as spoken. Uploaded VO: use as is; build picture to it. Clip
-voice: `keepClipAudio: true`, cut on sentence boundaries. Music: the user's file, or ElevenLabs
-`creative_generate_in_flow` with `node_type: "music"`, `model_id: "eleven_music_v2"`, from their mood words +
-duration, instrumental; if unavailable, say so rather than shipping a silent bed. Mix is loudness-normalised
-to -14 LUFS; music ducks under speech and rests 4 dB below it.
+Follow `render-and-deliver.md`:
 
-**Render.** Footage and mixed: `node scripts/build_ad.mjs edl.json` (schema and a shape example in
-`scripts/edl.example.json` - its clips belong to another brand, never reuse them). Set `"aspect": "9:16"` or
-`"16:9"`; `captionStyle.font`/colours and `fontsDir` from the brand's `brand.json` and `fonts/`. The builder
-caches downloads, reads each clip's rotation, normalises to the output size at 30fps, applies `fit` (`cover` /
-`contain` / `blurfill`), `anchorX`/`anchorY` and `move`, joins with hard cuts or xfade transitions, applies
-`audioLead`/`audioTail`, mixes with the -4 dB rule, burns animated captions, and prints the real output
-timeline - time captions against it. Do not hand-roll ffmpeg. Motion graphics: Remotion per
-`references/motion-graphics.md` at 1080x1920 or 1920x1080, 30fps; deliver directly or render silent and feed it
-into `build_ad.mjs` as a `file` segment so VO and music span the ad.
-
-**QC** - look at the render yourself:
-```bash
-node scripts/contact_sheet.mjs out/ad.mp4 out/qc.jpg
-ffprobe -v error -show_entries format=duration -show_entries stream=codec_name,width,height,r_frame_rate -of default=nw=1 out/ad.mp4
-```
-Resolution matches the ratio; duration within 0.5s of target; every beat shows its subject; captions legible,
-clear of faces, product and platform UI; no burned-in text colliding with yours; no claims that are not on the
-site; the last beat carries the CTA. On a VO cut, listen to the first seconds - a creator's voice under the VO
-means `keepClipAudio` was on. Fix and re-render rather than delivering with an apology.
-
-**Deliver.** Send the MP4 (`SendUserFile` if available). Then call `save_brief` **once**, after the cut is final:
-
-```
-save_brief("<slug>", {
-  version: "v2",
-  title: "<product> · <format> · <ratio> · <duration>",
-  prompt: "<user's verbatim opening message + every later answer/instruction, verbatim>",
-  scenes: [ { name, description, clips: [ { clipSymbol, searchString, filters } ] } ]   // clips: [] = gap
-})
-```
-
-Surface the URL, then a few lines: runtime and ratio, which clips carried it (by `clipName`), branding source
-(website / user), claims used and their pages, any flagged stock, what the library could not cover (shots
-worth shooting next), and one variant worth testing.
-
----
-
-## Things that go wrong
-
-- Guessing the brand, or using a slug the user did not confirm; mixing in clips or claims from another brand.
-- Filtering on a label you have not tested, or on a dead or "(do not use)" label, and concluding the footage
-  does not exist - dead-ness is per brand (`Hook`/`CTA`/`Problem` are live in some libraries, dead in others); stacking 3+ filter categories; trusting an empty label list as "no labels".
-- A VO over a creator who is visibly talking; `keepClipAudio: true` on a VO cut.
-- Promising a testimonial or mashup before verifying the creator speaks on the clips; two voices in one
-  testimonial arc; a creator presented as the founder, staff or an expert.
-- The wrong product or variant on screen; a product without a live website page advertised as current.
-- Claims not on the site; invented review counts; expired offers from old promo clips; regulated claims
-  without the site's disclaimer.
-- Our captions on a clip with burned-in text; screenshots used as b-roll.
-- Readable competitor packaging held on screen, or a competitor named without the user's say-so.
-- A portrait UGC clip `cover`-cropped into 16:9; trusting plain ffprobe width/height (rotation flag).
-- Two clips from one shoot as separate beats.
-- Swipes/moves between talking-head clips; forced match cuts; the match cut spent before the pivot;
-  identical pacing in both Problem/Solution halves; one swipe direction regardless of meaning.
-- Text before its visual beat; static captions; more than one scale-pop keyword.
-- `music.gainDb` set (kills the -4 dB rule); a script overrunning the picture; transitions forgotten in the
-  runtime maths; a runtime over 2 minutes chosen silently.
-- A retyped or generated logo; an unlicensed or unflagged stock asset; a stale cache trusted over a live
-  `list_labels`.
+1. **Audio** - VO (ElevenLabs, uploaded, or the clips'), music, sparing SFX, brand pronunciation.
+2. **Beat-snap** music-led cuts once the music exists (`beats.mjs analyze` + `snap`, re-time captions), then
+   **draft** (`build_ad.mjs edl.json --draft`) -> the user approves the cut -> **final** (cached clips re-used).
+   Motion graphics and overlays with `hf_build.mjs` (`motion-graphics.md`); **`mg_check.mjs` must PASS before each
+   render**, and `mg_check.mjs --record` after the final one. Drafts (`--draft`) are full size and fast; the **final**
+   motion-graphics render adds `--blur` (a light motion blur). A footage beat that carries the hero claim can
+   put its graphics behind the subject - `separate.mjs` in the background while the plan is reviewed.
+   **Review round (motion-graphics ads):** once the first draft exists, start `review.mjs <ads/name.json> --edl
+   edl.json` in the background and open it in the built-in browser (`review.md`). Let the user watch, note and
+   tweak there instead of describing changes in chat. When they say "apply my review notes", act on the open notes
+   in `<name>.review.json`: edit the ad JSON, check it, reply on each note. The page re-renders only those scenes.
+   **Render final** on the page (or the same steps by hand) gives the finished MP4 and the gate.
+3. **QC** - look at the contact sheet; **`gate.mjs` must PASS**; then, **only if the user chose the review**,
+   the independent critic (`critic_pack.mjs` + a subagent, max 2 rounds, ~75k tokens each, `critic.md`).
+   Otherwise review the sheet against `qc-checklist.md` yourself.
+4. **Variants (if asked)** - A/B hooks with `variants.mjs`: only the opening changes, the body is reused from cache
+   (~3s per extra draft). Vary the hook's mechanism, one variable per variant, and gate each final.
+5. **Hand-off (if asked, or offer it when an editor will finish the ad)** - `export_nle.mjs edl.json --verify`
+   for Premiere Pro / DaVinci Resolve and/or `export_ae.mjs` for After Effects, on the final EDL (`handoff.md`).
+   Look at `verify.jpg` before sending. Send the folders (zipped) or write them into the editor's shared folder.
+6. **Deliver** - send the MP4, call `save_brief` once - its `prompt` ends with the line `Animations: <mg_plan's
+   animations list>`, so the next ad for this brand can avoid them even from a fresh workspace - and summarise: runtime and ratio, the clips that carried it,
+   branding source, claims and their pages, the review verdict (or "self-checked"), flagged stock, library gaps,
+   one variant to test.

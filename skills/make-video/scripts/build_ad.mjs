@@ -24,13 +24,11 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { fetchWithFallback, findLocal } from './lib/net.mjs';
 
 /** This script's own directory, so bundled assets resolve wherever the EDL lives. */
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -92,7 +90,7 @@ function resolveFrame(edl) {
  * short of its slot is a re-render, and the cheapest place to catch that is
  * here rather than after upload.
  *
- * Past the ceiling nothing is refused - the builder is also used for Remotion
+ * Past the ceiling nothing is refused - the builder is also used for HyperFrames
  * segments and re-cuts - but it says so, because over a minute the piece stops
  * being a paid-social ad and the duration should have been agreed with the
  * user rather than assumed.
@@ -347,13 +345,13 @@ function assText(s) {
 // ---------------------------------------------------------------- fetching
 
 async function fetchToFile(url, dest) {
-  const res = await fetch(url);
-  if (!res.ok) die(`download failed (${res.status}) for ${url}`);
-  // Write to .part and rename, so an interrupted run never leaves a truncated
-  // file in the cache that a later run would trust.
-  const part = `${dest}.part`;
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(part));
-  fs.renameSync(part, dest);
+  // Host fallback (accelerated S3 -> standard S3), retries, and an atomic .part rename so an
+  // interrupted run never leaves a truncated file in the cache (lib/net.mjs).
+  const r = await fetchWithFallback(url, dest);
+  if (!r.ok) {
+    die(`download failed for ${url} - ${r.reason}. If this workspace can't reach the clip storage, run ` +
+      'fetch_clips.mjs: it lists the links for the user and picks the files up from a folder (set "clipsDir" in the EDL).');
+  }
 }
 
 function readableMedia(file) {
@@ -361,10 +359,16 @@ function readableMedia(file) {
   return r.status === 0 && Number(r.stdout.trim()) > 0;
 }
 
-async function materialise(src, cacheDir) {
+async function materialise(src, cacheDir, clipsDir, symbol) {
   if (!/^https?:\/\//i.test(src)) {
     if (!fs.existsSync(src)) die(`local file not found: ${src}`);
     return path.resolve(src);
+  }
+  // Clips the user dropped in a folder (fetch_clips.mjs) win over a download.
+  const local = clipsDir ? findLocal(src, symbol, [clipsDir]) : null;
+  if (local && readableMedia(local)) {
+    info(`local    ${path.basename(local)}`);
+    return path.resolve(local);
   }
   const key = crypto.createHash('sha1').update(src).digest('hex').slice(0, 16);
   const ext = (src.split('?')[0].match(/\.([a-z0-9]{2,4})$/i) || [, 'mp4'])[1].toLowerCase();
@@ -442,7 +446,12 @@ function buildAss(captions, style, W, H) {
   // benefits, where arriving all together would make them a paragraph rather
   // than a list. Each line gets its own entrance; they all leave together.
   const events = (captions || []).flatMap((c) => {
-    const frac = CAPTION_BANDS[c.band] ?? CAPTION_BANDS.middle;
+    // `y` (0 = top, 1 = bottom) places a caption exactly - pick it from the
+    // sprite so the text clears the face and the product. Kept inside the
+    // platform-safe zone (top 8% / bottom 12% are covered by app UI).
+    const frac = Number.isFinite(c.y)
+      ? Math.min(0.88, Math.max(0.08, c.y))
+      : (CAPTION_BANDS[c.band] ?? CAPTION_BANDS.middle);
     const x = Math.round(W / 2);
     const animName = c.anim && CAPTION_ANIMS[c.anim] ? c.anim : 'fadeup';
     const colour = c.color ? `\\c${assColour(c.color)}` : '';
@@ -581,10 +590,11 @@ function buildClipAudioTimeline({ segMeta, timeline, trans, total, workDir, fade
 
 function buildAudioFilter(cfg, total) {
   const { vo, music, duck, duckDb, voGainDb, musicGainDb, voDelay, fadeOut, loudnorm, lufs, clipAudioLabel } = cfg;
+  const sfx = cfg.sfx || [];
   const parts = [];
   const AF = 'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo';
 
-  if (!vo && !music && !clipAudioLabel) return null;
+  if (!vo && !music && !clipAudioLabel && !sfx.length) return null;
 
   if (vo) {
     const d = Math.max(0, Math.round(voDelay * 1000));
@@ -610,6 +620,15 @@ function buildAudioFilter(cfg, total) {
   } else if (music) {
     stack.push('[bed]');
   }
+
+  // Sound effects sit on the output timeline at `at` seconds, under the voice.
+  // They join the mix before loudness normalisation, so their gain is relative
+  // to the voice, not an absolute level.
+  sfx.forEach((fx, k) => {
+    const d = Math.max(0, Math.round(fx.at * 1000));
+    parts.push(`[${fx.idx}:a]${AF},volume=${fx.gainDb}dB,adelay=${d}|${d},apad,atrim=0:${total}[sfx${k}]`);
+    stack.push(`[sfx${k}]`);
+  });
 
   if (stack.length === 1) {
     parts.push(`${stack[0]}anull[premix]`);
@@ -638,13 +657,24 @@ async function main() {
     die(`EDL is not valid JSON: ${e.message}`);
   }
 
-  const { W, H, aspect } = resolveFrame(edl);
+  // --draft (or "draft": true): half-size frame and a fast encode, for approval
+  // renders and the critic. Same timeline, captions and mix as the final, so the
+  // cut that gets approved is the cut that ships - the final is just sharper.
+  const DRAFT = process.argv.includes('--draft') || edl.draft === true;
+  const full = resolveFrame(edl);
+  const W = DRAFT ? even(full.W / 2) : full.W;
+  const H = DRAFT ? even(full.H / 2) : full.H;
+  const aspect = full.aspect;
+  const ENC = DRAFT ? ['-preset', 'ultrafast', '-crf', '28'] : null;
   const FPS = edl.fps ?? DEFAULTS.fps;
-  info(`output ${W}x${H}${aspect ? ` (${aspect})` : ''} @ ${FPS}fps`);
+  info(`output ${W}x${H}${aspect ? ` (${aspect})` : ''} @ ${FPS}fps${DRAFT ? '  DRAFT - half size, fast encode' : ''}`);
   const base = path.dirname(path.resolve(edlPath));
   const cacheDir = path.resolve(base, edl.cacheDir ?? DEFAULTS.cacheDir);
+  // Clips the user supplied by hand (fetch_clips.mjs --from ...): used before any download.
+  const clipsDir = edl.clipsDir ? path.resolve(base, edl.clipsDir) : null;
   const workDir = path.resolve(base, edl.workDir ?? DEFAULTS.workDir);
-  const output = path.resolve(base, edl.output ?? 'out/ad.mp4');
+  let output = path.resolve(base, edl.output ?? 'out/ad.mp4');
+  if (DRAFT) output = output.replace(/(\.[^./\\]+)?$/, (ext) => `-draft${ext || '.mp4'}`);
 
   if (!Array.isArray(edl.segments) || edl.segments.length === 0) die('EDL has no segments');
 
@@ -713,7 +743,7 @@ async function main() {
   for (const seg of edl.segments) {
     const src = seg.url || seg.file;
     if (!src) die(`segment ${JSON.stringify(seg.clipSymbol ?? '')} has no url or file`);
-    resolved.push(await materialise(src, cacheDir));
+    resolved.push(await materialise(src, cacheDir, clipsDir, seg.clipSymbol));
   }
 
   // ---- 2. normalize ----------------------------------------------------
@@ -724,6 +754,14 @@ async function main() {
   // over a wider window than its video trim - a split edit needs audio the
   // picture never shows, which the normalized seg files no longer contain.
   const segMeta = [];
+  // Normalised segments are cached under cacheDir/segments, keyed by everything
+  // that shapes them (source file, trim, frame, filters, codec, audio). A
+  // re-render after feedback, or a hook variant that reuses the body, then only
+  // re-encodes the segments that actually changed.
+  const segCacheDir = path.join(cacheDir, 'segments');
+  const useSegCache = edl.segmentCache !== false;
+  if (useSegCache) fs.mkdirSync(segCacheDir, { recursive: true });
+  let reusedSegs = 0;
 
   for (let i = 0; i < edl.segments.length; i++) {
     const seg = edl.segments[i];
@@ -793,18 +831,36 @@ async function main() {
       '-i', src,
       '-t', dur.toFixed(3),
       '-vf', [...scaleCrop, `fps=${FPS}`, ...(mf ? [mf] : []), 'setsar=1', 'format=yuv420p'].join(','),
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
+      '-c:v', 'libx264', ...(ENC ?? ['-preset', 'veryfast', '-crf', '18']),
       '-video_track_timescale', String(FPS * 1000),
     ];
     if (keepClipAudio && hasAudioStream(src)) {
       args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2');
+    } else if (keepClipAudio) {
+      // a silent segment (an animated scene, a clip with no sound) still needs an audio track, or the clip-audio
+      // join below has no stream to cross-fade and the whole build fails: give it silence
+      args.splice(args.indexOf('-t'), 0, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
+      args.push('-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2');
     } else {
       args.push('-an');
     }
+    const st = fs.statSync(src);
+    const segKey = crypto.createHash('sha1')
+      .update(JSON.stringify([path.resolve(src), st.size, Math.round(st.mtimeMs), args]))
+      .digest('hex').slice(0, 20);
+    const cachedSeg = path.join(segCacheDir, `${segKey}.mp4`);
     args.push(out);
 
-    run('ffmpeg', args);
-    info(`${String(i + 1).padStart(2)}. ${label.padEnd(30)} ${tIn.toFixed(2)} -> ${tOut.toFixed(2)}  (${dur.toFixed(2)}s)${mf ? `  move:${moveName}` : ''}`);
+    let fromCache = false;
+    if (useSegCache && fs.existsSync(cachedSeg)) {
+      fs.copyFileSync(cachedSeg, out);
+      fromCache = true;
+      reusedSegs++;
+    } else {
+      run('ffmpeg', args);
+      if (useSegCache) fs.copyFileSync(out, cachedSeg);
+    }
+    info(`${String(i + 1).padStart(2)}. ${label.padEnd(30)} ${tIn.toFixed(2)} -> ${tOut.toFixed(2)}  (${dur.toFixed(2)}s)${mf ? `  move:${moveName}` : ''}${fromCache ? '  (cached)' : ''}`);
     segFiles.push(out);
     durations.push(dur);
 
@@ -831,6 +887,7 @@ async function main() {
     }
     segMeta.push({ src, tIn, tOut, dur, lead, tail, label, hasAudio: hasAudioStream(src) });
   }
+  if (reusedSegs) info(`   ${reusedSegs}/${edl.segments.length} segments reused from cache`);
 
   // ---- 3. join ---------------------------------------------------------
   // Transition on segment i describes how segment i ENTERS (i.e. the join
@@ -953,7 +1010,7 @@ async function main() {
     args.push('-filter_complex', chains.join(';'), '-map', '[vjoin]');
     if (keepClipAudio) args.push('-map', '[ajoin]', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000');
     else args.push('-an');
-    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(FPS), 'joined.mp4');
+    args.push('-c:v', 'libx264', ...(ENC ?? ['-preset', 'veryfast', '-crf', '18']), '-pix_fmt', 'yuv420p', '-r', String(FPS), 'joined.mp4');
 
     run('ffmpeg', args, { cwd: workDir });
   }
@@ -963,16 +1020,48 @@ async function main() {
   console.log('\n[4/5] captions');
   const caps = edl.captions || [];
   let assFile = null;
+  let capLayer = null; // animated captions (a transparent HyperFrames render), laid over everything
   if (caps.length) {
     for (const c of caps) {
       if (c.end <= c.start) die(`caption "${String(c.text).slice(0, 30)}" has end <= start`);
       if (c.end > total + 0.05) warn(`caption "${String(c.text).slice(0, 28)}" ends at ${c.end}s, past the ${total.toFixed(2)}s cut`);
       if (c.anim && !CAPTION_ANIMS[c.anim]) warn(`caption anim "${c.anim}" unknown - falling back to fadeup. Known: ${Object.keys(CAPTION_ANIMS).join(', ')}`);
     }
-    assFile = path.join(workDir, 'captions.ass');
-    fs.writeFileSync(assFile, buildAss(caps, edl.captionStyle, W, H), 'utf8');
-    const used = [...new Set(caps.map((c) => (c.anim && CAPTION_ANIMS[c.anim] ? c.anim : 'fadeup')))];
-    info(`${caps.length} caption${caps.length === 1 ? '' : 's'}, animated: ${used.join(', ')}`);
+    const animated = edl.captionStyle?.animated;
+    // the HyperFrames project that renders animated captions: captionStyle.project, else the one a motion segment came from
+    const motionRef = (edl.segments || []).map((sg) => sg.motion || sg.remotion).find(Boolean);
+    const capProject = edl.captionStyle?.project ? path.resolve(base, edl.captionStyle.project) : motionRef ? path.resolve(base, motionRef, '..', '..') : null;
+    if (animated && capProject && fs.existsSync(path.join(capProject, 'theme.json'))) {
+      // word-by-word captions in the brand's colours, rendered on transparency and laid over everything (hf_build --captions)
+      const capJson = path.join(workDir, `${path.basename(edl.output || 'ad', '.mp4').replace(/-draft$/, '')}-captions.json`);
+      fs.writeFileSync(capJson, JSON.stringify({duration: +total.toFixed(3), style: animated, captions: caps}));
+      const capMov = path.join(workDir, 'captions.mov');
+      // re-used while the captions, the brand theme and the runtime are unchanged (review rounds re-mix in seconds)
+      const readIf = (p) => (fs.existsSync(p) ? fs.readFileSync(p) : '');
+      const capKey = crypto.createHash('sha1').update(fs.readFileSync(capJson)).update(readIf(path.join(capProject, 'theme.json')))
+        .update(readIf(path.join(capProject, 'assets', 'vendor', 'mv-runtime.js'))).update(DRAFT ? 'draft' : 'full').digest('hex').slice(0, 12);
+      // in the cache folder (the work folder is cleared every run); the last few versions are kept so an undo is instant too
+      const capDir = path.join(cacheDir, 'captions');
+      fs.mkdirSync(capDir, {recursive: true});
+      const capCached = path.join(capDir, `captions_${capKey}.mov`);
+      let fromCache = fs.existsSync(capCached);
+      if (!fromCache) {
+        const r = spawnSync(process.execPath, [path.join(HERE, 'hf_build.mjs'), capJson, '--captions', '--project', capProject, '--out', capMov, ...(DRAFT ? ['--draft'] : [])], {encoding: 'utf8', maxBuffer: 1 << 26});
+        if (r.status !== 0 || !fs.existsSync(capMov)) die(`animated captions failed:\n${(r.stdout || '') + (r.stderr || '')}`);
+        fs.copyFileSync(capMov, capCached);
+        const old = fs.readdirSync(capDir).filter((f) => /^captions_[0-9a-f]{12}\.mov$/.test(f)).map((f) => path.join(capDir, f))
+          .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs).slice(4);
+        for (const f of old) fs.rmSync(f, {force: true});
+      } else fs.copyFileSync(capCached, capMov);
+      capLayer = capMov;
+      info(`${caps.length} caption${caps.length === 1 ? '' : 's'}, animated style "${animated}" (HyperFrames layer${fromCache ? ', unchanged - re-used' : ''})`);
+    } else {
+      if (animated) warn(`captionStyle.animated "${animated}" needs a HyperFrames project (captionStyle.project, or a "motion" segment) - burning plain captions instead`);
+      assFile = path.join(workDir, 'captions.ass');
+      fs.writeFileSync(assFile, buildAss(caps, edl.captionStyle, W, H), 'utf8');
+      const used = [...new Set(caps.map((c) => (c.anim && CAPTION_ANIMS[c.anim] ? c.anim : 'fadeup')))];
+      info(`${caps.length} caption${caps.length === 1 ? '' : 's'}, animated: ${used.join(', ')}`);
+    }
   } else {
     warn('no captions - most of this audience watches muted');
   }
@@ -1009,6 +1098,35 @@ async function main() {
     clipAudioLabel = `[${idx++}:a]`;
   }
   const voGainDb = voSpec?.gainDb ?? 0;
+
+  // Sound effects: { name | file, at, gainDb }. `name` picks a bundled CC0
+  // effect from assets/sfx (see assets/sfx/LICENSES.md); `file` is a path.
+  const sfxSpecs = [];
+  for (const fx of audioCfg.sfx || []) {
+    const at = Number(fx.at);
+    if (!(at >= 0) || at >= total) { warn(`sfx "${fx.name || fx.file}" at ${fx.at}s is outside the ${total.toFixed(2)}s cut - skipped`); continue; }
+    const p = fx.file ? path.resolve(base, fx.file)
+      : path.resolve(HERE, '..', 'assets', 'sfx', `${String(fx.name).replace(/\.wav$/i, '')}.wav`);
+    if (!fs.existsSync(p)) die(`sfx not found: ${fx.name || fx.file} (looked for ${p})`);
+    inputs.push('-i', p);
+    sfxSpecs.push({ idx: idx++, at, gainDb: Number.isFinite(fx.gainDb) ? fx.gainDb : -6 });
+  }
+  if (sfxSpecs.length) info(`${sfxSpecs.length} sound effect${sfxSpecs.length === 1 ? '' : 's'} placed`);
+
+  // Overlays: transparent graphics rendered by hf_build.mjs --overlay (ProRes 4444)
+  // (ProRes 4444 with alpha), laid on the footage at `at` seconds of the OUTPUT timeline, under the captions.
+  const overlaySpecs = [];
+  for (const ov of edl.overlays || []) {
+    const p = path.resolve(base, ov.file || '');
+    if (!ov.file || !fs.existsSync(p)) die(`overlay file not found: ${ov.file}`);
+    const at = Math.max(0, Number(ov.at ?? 0));
+    if (at >= total) { warn(`overlay ${ov.file} starts at ${at}s, after the ${total.toFixed(2)}s cut - skipped`); continue; }
+    inputs.push('-i', p);
+    overlaySpecs.push({idx: idx++, at});
+  }
+  if (overlaySpecs.length) info(`${overlaySpecs.length} graphic overlay${overlaySpecs.length === 1 ? '' : 's'} placed`);
+  let capIdx = null;
+  if (capLayer) { inputs.push('-i', capLayer); capIdx = idx++; }
 
   /*
    * Place the bed a fixed number of dB under the speech - default 4.
@@ -1062,21 +1180,33 @@ async function main() {
     loudnorm: audioCfg.loudnorm !== false,
     lufs: audioCfg.targetLufs ?? -14,
     clipAudioLabel,
+    sfx: sfxSpecs,
   }, total);
 
   const chains = [];
-  if (assFile) chains.push(`[0:v]subtitles=captions.ass:fontsdir=fonts[vout]`);
+  let vLabel = '[0:v]';
+  overlaySpecs.forEach((ov, k) => {
+    const next = `[ov${k}v]`;
+    chains.push(`[${ov.idx}:v]scale=${W}:${H},format=yuva420p,setpts=PTS-STARTPTS+${ov.at.toFixed(3)}/TB[ov${k}]`);
+    chains.push(`${vLabel}[ov${k}]overlay=0:0:eof_action=pass:format=auto${next}`);
+    vLabel = next;
+  });
+  if (capIdx != null) {
+    chains.push(`[${capIdx}:v]scale=${W}:${H},format=yuva420p[capl]`);
+    chains.push(`${vLabel}[capl]overlay=0:0:eof_action=pass:format=auto[vout]`);
+  } else if (assFile) chains.push(`${vLabel}subtitles=captions.ass:fontsdir=fonts[vout]`);
+  else if (overlaySpecs.length) chains.push(`${vLabel}null[vout]`);
   if (audioFilter) chains.push(audioFilter);
 
   const args = ['-hide_banner', '-loglevel', 'error', '-y', ...inputs];
   if (chains.length) args.push('-filter_complex', chains.join(';'));
-  args.push('-map', assFile ? '[vout]' : '0:v');
+  args.push('-map', assFile || capIdx != null || overlaySpecs.length ? '[vout]' : '0:v');
 
   if (audioFilter) args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000');
   else { args.push('-an'); warn('rendering with no audio track'); }
 
   args.push(
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
+    '-c:v', 'libx264', ...(ENC ?? ['-preset', 'medium', '-crf', '20']),
     '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-level', '4.2',
     '-r', String(FPS), '-t', total.toFixed(3),
     '-movflags', '+faststart', output,
