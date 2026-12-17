@@ -29,7 +29,7 @@ actions to match-cut into. `hf_init` copies it into the project at `<cache>/bran
 `theme.json` from `brand.json`: palette (primary, secondary, accent, ground, text, and a readable colour on
 primary), fonts (the brand's licensed files from the cache's `fonts/`, otherwise the bundled Poppins), the
 **logo copied exactly as published**, product packshots into `assets/products/`, and the URL. It also refreshes the
-runtime (`assets/vendor/mv-runtime.js`) and GSAP. The first run installs the pinned HyperFrames + GSAP once for every
+runtime (`assets/vendor/mv-runtime.js`) and GSAP. The first run installs the pinned HyperFrames + GSAP, and builds the runtime from source, once for every
 brand (`<cache>/tools/hyperframes`); the first render downloads a headless Chrome. Never edit brand colours in
 `theme.json` - fix `brand.json` and re-run.
 

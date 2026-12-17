@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {RUNTIME_DEPS, buildRuntime, runtimeIsCurrent} from '../assets/hyperframes-runtime/build.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -31,7 +32,6 @@ if (!brand || !['9:16', '16:9'].includes(aspect)) {
 const ROOT = process.env.MAKE_VIDEO_ROOT || path.join(os.homedir(), '.claude', 'make-video');
 const B = path.join(ROOT, 'brands', brand);
 const dir = path.resolve(opt('--dir', path.join(B, 'hyperframes')));
-const RUNTIME = path.resolve(HERE, '..', 'assets', 'hyperframes-runtime', 'dist', 'mv-runtime.js');
 const SCAFFOLD = path.resolve(HERE, '..', 'assets', 'hyperframes-project');
 const FONTS = path.resolve(HERE, '..', 'assets', 'fonts');
 
@@ -39,21 +39,30 @@ const brandJson = path.join(B, 'brand.json');
 if (!fs.existsSync(brandJson)) { console.error(`no brand cache for "${brand}" - build it first (catalog_tool.mjs)`); process.exit(1); }
 const bj = JSON.parse(fs.readFileSync(brandJson, 'utf8'));
 
-// ---- HyperFrames (pinned) and GSAP, once for every brand
+// ---- HyperFrames, GSAP and the runtime's build tools (all pinned), once for every brand
 const TOOLS = path.join(ROOT, 'tools', 'hyperframes');
-const PIN = {hyperframes: '0.8.185', gsap: '3.14.2'};
-const toolsReady = () => fs.existsSync(path.join(TOOLS, 'node_modules', 'hyperframes', 'package.json')) && fs.existsSync(path.join(TOOLS, 'node_modules', 'gsap', 'dist', 'gsap.min.js'))
-  && JSON.parse(fs.readFileSync(path.join(TOOLS, 'node_modules', 'hyperframes', 'package.json'), 'utf8')).version === PIN.hyperframes;
+const MODULES = path.join(TOOLS, 'node_modules');
+const PIN = {hyperframes: '0.8.185', gsap: '3.14.2', ...RUNTIME_DEPS};
+const installed = (name) => { try { return JSON.parse(fs.readFileSync(path.join(MODULES, name, 'package.json'), 'utf8')).version; } catch { return null; } };
+const toolsReady = () => Object.entries(PIN).every(([name, v]) => installed(name) === v) && fs.existsSync(path.join(MODULES, 'gsap', 'dist', 'gsap.min.js'));
 if (!argv.includes('--no-install') && !toolsReady()) {
   fs.mkdirSync(TOOLS, {recursive: true});
   fs.writeFileSync(path.join(TOOLS, 'package.json'), JSON.stringify({name: 'make-video-hyperframes-tools', private: true, dependencies: PIN}, null, 2));
   console.log(`
-  installing HyperFrames ${PIN.hyperframes} + GSAP ${PIN.gsap} in ${TOOLS} (first time only, ~1 min)...`);
+  installing HyperFrames ${PIN.hyperframes} + GSAP ${PIN.gsap} + the runtime's build tools in ${TOOLS} (first time only, ~1 min)...`);
   const win = process.platform === 'win32';
   const r = spawnSync(win ? 'npm install --no-audit --no-fund --loglevel=error' : 'npm', win ? [] : ['install', '--no-audit', '--no-fund', '--loglevel=error'], {cwd: TOOLS, stdio: 'inherit', shell: win});
   if (r.status !== 0) { console.error('  npm install failed - see setup.md (HyperFrames)'); process.exit(1); }
 }
-if (!fs.existsSync(RUNTIME)) { console.error(`  the runtime is missing (${RUNTIME}) - run: node assets/hyperframes-runtime/build.mjs`); process.exit(1); }
+
+// ---- the runtime (the animation library), built here from the skill's source; rebuilt only when the source changes
+const RUNTIME = path.join(TOOLS, 'runtime', 'mv-runtime.js');
+if (!runtimeIsCurrent(RUNTIME)) {
+  if (!installed('esbuild')) { console.error('  the runtime build tools are not installed - run without --no-install once'); process.exit(1); }
+  console.log('  building the animation runtime from source...');
+  try { await buildRuntime({outfile: RUNTIME, modulesDir: MODULES}); }
+  catch (e) { console.error(`  runtime build failed: ${e.message || e}`); process.exit(1); }
+}
 
 // ---- project folders; the runtime and GSAP are refreshed every run, the scaffold files only seeded
 for (const d of ['assets/fonts', 'assets/products', 'assets/clips', 'assets/cutouts', 'assets/custom', 'assets/vendor', 'ads', 'out']) fs.mkdirSync(path.join(dir, d), {recursive: true});

@@ -83,8 +83,10 @@ the pinned version stays put. To upgrade: change the pin in `hf_init.mjs`, delet
 `hf_init`, and re-render the three test drafts before using it on a client ad.
 
 The animation library itself is the skill's runtime: `assets/hyperframes-runtime` (the library written against a small
-Remotion-compatible layer over Preact, MIT), prebuilt as `dist/mv-runtime.js`. After editing anything in its `src/`:
-`npm install` there once, `node build.mjs`, then re-run `hf_init` for each brand.
+Remotion-compatible layer over Preact, MIT). The skill ships it as source only: `hf_init` installs the pinned esbuild,
+Preact and lottie-web next to HyperFrames and builds `mv-runtime.js` into `<cache>/tools/hyperframes/runtime/`,
+rebuilding it whenever `src/` or `shim/` change. After editing anything in its `src/`, just re-run `hf_init` for each
+brand. (To build by hand: `npm install` in `assets/hyperframes-runtime` once, then `node build.mjs`.)
 
 The runtime bundles Preact and lottie-web (both MIT). `npm run check` in `assets/hyperframes-runtime` type-checks it
 (TypeScript) - run it before `node build.mjs` after an edit: the bundler alone does not catch an undefined name, and

@@ -86,8 +86,8 @@ re-renders, final, export) · `export_nle` (layered Premiere / Resolve timeline;
 `export_ae` (layered After Effects comp).
 
 **Assets**: `hyperframes-runtime/` (the animation library in `src/visuals.tsx`, scenes, transitions, text presets, end
-card, overlay - on a small Remotion-compatible layer over Preact, prebuilt as `dist/mv-runtime.js`; `build.mjs` rebuilds
-it) · `review/` (the review page) · `hyperframes-project/` (the project scaffold: example `ad.json`, `CREDITS.md`) · `fonts/` (Poppins, OFL) · `sfx/` (30 CC0 effects + `LICENSES.md`).
+card, overlay - on a small Remotion-compatible layer over Preact; `hf_init.mjs` builds it
+from this source into `mv-runtime.js` on first use) · `review/` (the review page) · `hyperframes-project/` (the project scaffold: example `ad.json`, `CREDITS.md`) · `fonts/` (Poppins, OFL) · `sfx/` (30 CC0 effects + `LICENSES.md`).
 
 ## The shape of the job
 

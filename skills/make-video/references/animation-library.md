@@ -295,8 +295,8 @@ composition** - HTML + GSAP - in the brand project's `assets/custom/<file>.html`
 "<file>.html", "draws": "<what moves besides text>"}` (`motion-graphics.md` section 3 has the rules; HyperFrames' own
 skill and `npx hyperframes docs gsap` cover the API). Build it from the brand's motifs (`window.MV_MOTIFS`) and colours
 (`window.MV_THEME.color`). `hf_init` never overwrites `assets/custom/`. A reusable bespoke component can instead go in
-the runtime (`assets/hyperframes-runtime/src/custom/`, registered in `index.ts`, then `node build.mjs` and re-run
-`hf_init`) and be used with `"component": "<Name>"`.
+the runtime (`assets/hyperframes-runtime/src/custom/`, registered in `index.ts`, then re-run `hf_init`, which
+rebuilds the runtime) and be used with `"component": "<Name>"`.
 
 ## 6. Check, then render
 
